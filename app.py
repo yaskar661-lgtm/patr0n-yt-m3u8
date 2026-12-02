@@ -20,6 +20,7 @@ TOKEN_SOURCE_TARGET = "https://link.testworkery0.workers.dev/patron.m3u"
 TOKEN_SOURCE_URL = f"{PROXY_BASE}{quote(TOKEN_SOURCE_TARGET, safe='')}"
 
 CACHE_TTL_SECONDS = 3600  # 1 saat
+STRICT_WHITELIST = False  # True yapılırsa yalnızca yt_channels.json içindekilere izin verir
 
 HEADERS = {
     "User-Agent": (
@@ -43,15 +44,25 @@ _url_cache: dict[str, dict[str, float | str]] = {}
 _token_cache: dict[str, float | str | None] = {"token": None, "expires_at": 0.0}
 
 
+def sanitize_channel_name(raw_name: str) -> str | None:
+    decoded = unquote(raw_name).strip()
+    if not decoded or ".." in decoded or any(ch in decoded for ch in ("\r", "\n", "\x00")):
+        return None
+    if "?" in decoded or "#" in decoded:
+        return None
+    return decoded
+
+
 def load_channels() -> list[str]:
     if not CHANNELS_FILE.exists():
         return []
     raw = json.loads(CHANNELS_FILE.read_text(encoding="utf-8"))
     result: list[str] = []
     for entry in raw:
-        name = entry["name"] if isinstance(entry, dict) else str(entry)
-        if name:
-            result.append(name)
+        raw_name = entry["name"] if isinstance(entry, dict) else str(entry)
+        clean_name = sanitize_channel_name(raw_name)
+        if clean_name:
+            result.append(clean_name)
     return result
 
 
@@ -131,7 +142,11 @@ def build_googlevideo_m3u8_from_content(raw_content: str) -> str | None:
 
 
 def resolve_channel_m3u8(channel_name: str, token: str) -> str | None:
-    base_url = f"http://87.121.104.29:1071/{channel_name}/stream.m3u8?token={token}"
+    safe_channel = quote(channel_name, safe="")
+    base_url = (
+        f"http://87.121.104.29:1071/{safe_channel}/stream.m3u8"
+        f"?token={quote(token, safe='')}"
+    )
     proxy_url = f"{PROXY_BASE}{quote(base_url, safe='')}"
     response = requests.get(proxy_url, headers=HEADERS, timeout=20, verify=False)
     try:
@@ -177,15 +192,20 @@ def get_stream_url(channel_name: str, force: bool = False) -> tuple[str | None, 
     return None, False
 
 
-@app.route("/stream/<channel_name>")
+@app.route("/stream/<path:channel_name>")
 def stream_redirect(channel_name: str):
-    allowed_channels = load_channels()
-    if allowed_channels and channel_name not in allowed_channels:
-        abort(404, description="Kanal bulunamadı.")
+    clean_name = sanitize_channel_name(channel_name)
+    if not clean_name:
+        abort(400, description="Geçersiz kanal adı.")
+
+    if STRICT_WHITELIST:
+        allowed_channels = load_channels()
+        if allowed_channels and clean_name not in allowed_channels:
+            abort(404, description="Kanal bulunamadı.")
 
     force = request.args.get("force") in {"1", "true", "yes"}
     try:
-        m3u8_url, cache_hit = get_stream_url(channel_name, force=force)
+        m3u8_url, cache_hit = get_stream_url(clean_name, force=force)
     except requests.RequestException as exc:
         return jsonify({"error": f"İstek hatası: {exc}"}), 502
 
@@ -204,7 +224,7 @@ def master_playlist():
     lines = ["#EXTM3U"]
     for name in channels:
         lines.append(f"#EXTINF:-1,{name}")
-        lines.append(f"{host_url}/stream/{name}")
+        lines.append(f"{host_url}/stream/{quote(name, safe='')}")
     return Response("\n".join(lines) + "\n", mimetype="application/vnd.apple.mpegurl")
 
 
