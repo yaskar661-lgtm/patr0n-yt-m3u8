@@ -147,7 +147,13 @@ def resolve_channel_m3u8(channel_name: str, token: str) -> str | None:
         f"http://87.121.104.29:1071/{safe_channel}/stream.m3u8"
         f"?token={quote(token, safe='')}"
     )
-    proxy_url = f"{PROXY_BASE}{quote(base_url, safe='')}"
+    
+    second_base_url = (
+        f"http://87.121.104.29:1071/{safe_channel}/stream2.m3u8"
+        f"?token={quote(token, safe='')}"
+    )
+    
+    proxy_url = f"{PROXY_BASE}{quote(base_url, safe='')}" if not "mrbeanyt2" in safe_channel else f"{PROXY_BASE}{quote(second_base_url, safe='')}"
     response = requests.get(proxy_url, headers=HEADERS, timeout=20, verify=False)
     try:
         raw_content = response.text or ""
