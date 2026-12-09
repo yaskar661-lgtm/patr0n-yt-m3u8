@@ -233,6 +233,65 @@ def get_stream_url_two(channel_name: str, force: bool = False) -> tuple[str | No
                 "url": fresh_url,
                 "updated_at": now,
                 "expires_at": now + CACHE_TTL_SECONDS,
+def resolve_channel_m3u8(
+    channel_name: str,
+    token: str,
+    stream_filename: str = "stream.m3u8",
+) -> str | None:
+    safe_channel = quote(channel_name, safe="")
+    base_url = (
+        f"http://87.121.104.29:1071/{safe_channel}/{stream_filename}"
+        f"?token={quote(token, safe='')}"
+    )
+    proxy_url = f"{PROXY_BASE}{quote(base_url, safe='')}"
+    response = requests.get(proxy_url, headers=HEADERS, timeout=20, verify=False)
+    try:
+        raw_content = response.text or ""
+        if not raw_content:
+            return None
+        return build_googlevideo_m3u8_from_content(raw_content)
+    finally:
+        response.close()
+
+
+def get_stream_url(
+    channel_name: str,
+    force: bool = False,
+    stream_filename: str = "stream.m3u8",
+    cache_prefix: str = "stream1",
+) -> tuple[str | None, bool]:
+    """Dönen değer: (m3u8_url, cache_hit_mi)"""
+    now = time.time()
+    cache_key = f"{cache_prefix}:{channel_name}"
+
+    with _cache_lock:
+        entry = _url_cache.get(cache_key)
+        if not force and entry and float(entry["expires_at"]) > now:
+            return str(entry["url"]), True
+        stale_url = str(entry["url"]) if entry else None
+
+    token = get_cached_token(force=force)
+    fresh_url = (
+        resolve_channel_m3u8(channel_name, token, stream_filename=stream_filename)
+        if token
+        else None
+    )
+
+    if not fresh_url:
+        refreshed_token = get_cached_token(force=True)
+        if refreshed_token and refreshed_token != token:
+            fresh_url = resolve_channel_m3u8(
+                channel_name,
+                refreshed_token,
+                stream_filename=stream_filename,
+            )
+
+    if fresh_url:
+        with _cache_lock:
+            _url_cache[cache_key] = {
+                "url": fresh_url,
+                "updated_at": now,
+                "expires_at": now + CACHE_TTL_SECONDS,
             }
         return fresh_url, False
 
@@ -240,9 +299,13 @@ def get_stream_url_two(channel_name: str, force: bool = False) -> tuple[str | No
         return stale_url, True
 
     return None, False
-    
-@app.route("/stream/<path:channel_name>")
-def stream_redirect(channel_name: str):
+
+
+def _handle_stream_redirect(
+    channel_name: str,
+    stream_filename: str,
+    cache_prefix: str,
+):
     clean_name = sanitize_channel_name(channel_name)
     if not clean_name:
         abort(400, description="Geçersiz kanal adı.")
@@ -254,7 +317,12 @@ def stream_redirect(channel_name: str):
 
     force = request.args.get("force") in {"1", "true", "yes"}
     try:
-        m3u8_url, cache_hit = get_stream_url(clean_name, force=force)
+        m3u8_url, cache_hit = get_stream_url(
+            clean_name,
+            force=force,
+            stream_filename=stream_filename,
+            cache_prefix=cache_prefix,
+        )
     except requests.RequestException as exc:
         return jsonify({"error": f"İstek hatası: {exc}"}), 502
 
@@ -264,31 +332,16 @@ def stream_redirect(channel_name: str):
     resp = redirect(m3u8_url, code=302)
     resp.headers["X-Cache"] = "HIT" if cache_hit else "MISS"
     return resp
+
+
+@app.route("/stream/<path:channel_name>")
+def stream_redirect(channel_name: str):
+    return _handle_stream_redirect(channel_name, "stream.m3u8", "stream")
 
 
 @app.route("/stream2/<path:channel_name>")
 def stream_redirect_two(channel_name: str):
-    clean_name = sanitize_channel_name(channel_name)
-    if not clean_name:
-        abort(400, description="Geçersiz kanal adı.")
-
-    if STRICT_WHITELIST:
-        allowed_channels = load_channels()
-        if allowed_channels and clean_name not in allowed_channels:
-            abort(404, description="Kanal bulunamadı.")
-
-    force = request.args.get("force") in {"1", "true", "yes"}
-    try:
-        m3u8_url, cache_hit = get_stream_url_two(clean_name, force=force)
-    except requests.RequestException as exc:
-        return jsonify({"error": f"İstek hatası: {exc}"}), 502
-
-    if not m3u8_url:
-        return jsonify({"error": "m3u8 URL üretilemedi."}), 502
-
-    resp = redirect(m3u8_url, code=302)
-    resp.headers["X-Cache"] = "HIT" if cache_hit else "MISS"
-    return resp
+    return _handle_stream_redirect(channel_name, "stream2.m3u8", "stream2")
 
 
 @app.route("/playlist.m3u")
