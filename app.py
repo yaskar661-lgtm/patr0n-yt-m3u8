@@ -15,9 +15,8 @@ urllib3.disable_warnings(InsecureRequestWarning)
 app = Flask(__name__)
 
 CHANNELS_FILE = Path("yt_channels.json")
-PROXY_BASE = "https://palxlendimgaliba1010.mywire.org/proxy.php?url="
 TOKEN_SOURCE_TARGET = "https://link.testworkery0.workers.dev/patron.m3u"
-TOKEN_SOURCE_URL = f"{PROXY_BASE}{quote(TOKEN_SOURCE_TARGET, safe='')}"
+TOKEN_SOURCE_URL = f"{quote(TOKEN_SOURCE_TARGET, safe='')}"
 
 CACHE_TTL_SECONDS = 3600  # 1 saat
 STRICT_WHITELIST = False  # True yapılırsa yalnızca yt_channels.json içindekilere izin verir
